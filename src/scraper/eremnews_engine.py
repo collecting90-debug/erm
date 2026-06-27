@@ -34,9 +34,15 @@ _CONTENT_READY_SELECTORS = [
     "a[href^='/sports/']",
 ]
 
-# Strings present in Cloudflare challenge pages
+# Strings present in Cloudflare/F5/Imperva challenge pages or embedded
+# security-vendor widgets. Some of these appear as a FULL block page,
+# others as a small inline banner/widget embedded INSIDE an otherwise
+# real content page (e.g. an F5 bot-protection notice rendered as a
+# component on the page) — both cases must be caught.
 _CF_BLOCK_SIGNALS = [
     "يستخدم هذا الموقع خدمة أمنية",
+    "للحماية من برامج الروبوتات الضارة",
+    "يتم عرض هذه الصفحة بينما يتحقق موقع الويب",
     "Just a moment",
     "cf-browser-verification",
     "Checking your browser",
@@ -49,9 +55,14 @@ _CF_BLOCK_SIGNALS = [
 
 
 def is_cloudflare_blocked(html: str) -> bool:
-    """Return True if the page is a Cloudflare challenge/block page."""
-    sample = html[:8000]
-    return any(signal in sample for signal in _CF_BLOCK_SIGNALS)
+    """
+    Return True if the page is (or contains) a bot-protection challenge.
+
+    Scans the full HTML, not just a prefix — some protection vendors
+    (e.g. F5) render their notice as a small embedded widget anywhere
+    on an otherwise-real content page, not only as a full-page block.
+    """
+    return any(signal in html for signal in _CF_BLOCK_SIGNALS)
 
 
 class EremNewsScraper:
@@ -222,4 +233,18 @@ class EremNewsScraper:
             logger.warning(f"Cloudflare blocked article page: {stub.url} — keeping stub")
             return stub
 
-        return parse_article_detail(html, stub)
+        result = parse_article_detail(html, stub)
+
+        # Defense-in-depth: even after parsing + text-level cleaning, make
+        # sure no trace of the security-vendor widget survived into the
+        # final content (e.g. if it was embedded in a way the parser's
+        # element-removal missed). Better to publish with no content than
+        # with bot-protection boilerplate mixed into it.
+        if result.content and is_cloudflare_blocked(result.content):
+            logger.warning(
+                f"Security widget text survived parsing for {stub.url} — "
+                f"discarding extracted content, keeping stub"
+            )
+            result = result.model_copy(update={"content": None})
+
+        return result

@@ -234,6 +234,24 @@ def _parse_card(
 # Detail page extractors
 # ─────────────────────────────────────────────────────────────────────────────
 
+# Security-vendor widget/banner text that can appear EMBEDDED inside an
+# otherwise real content page (not as a full block) — must be stripped
+# from extracted content as defense-in-depth, even if upstream block
+# detection misses it.
+_SECURITY_WIDGET_PHRASES = [
+    "يستخدم هذا الموقع خدمة أمنية للحماية من برامج الروبوتات الضارة",
+    "يتم عرض هذه الصفحة بينما يتحقق موقع الويب من أنك لست روبوتًا",
+    "يتم عرض هذه الصفحة بينما يتحقق موقع الويب من أنك لست روبوتا",
+]
+
+
+def _strip_security_widget_text(text: str) -> str:
+    """Remove embedded bot-protection widget text from extracted content."""
+    for phrase in _SECURITY_WIDGET_PHRASES:
+        text = text.replace(phrase, "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _extract_full_content(soup: BeautifulSoup) -> str:
     """
     Extract article body from the Next.js detail page.
@@ -243,6 +261,16 @@ def _extract_full_content(soup: BeautifulSoup) -> str:
     for selector in _NOISE_SELECTORS:
         for el in soup.select(selector):
             el.decompose()
+
+    # Remove any embedded bot-protection / security-vendor widget elements
+    # BEFORE body detection — prevents their text from being picked up as
+    # part of the article body, and prevents them from inflating a wrapper
+    # div's paragraph score in the fallback content-rich-div search.
+    for tag in soup.find_all(string=True):
+        if any(phrase in tag for phrase in _SECURITY_WIDGET_PHRASES):
+            parent = tag.parent
+            if parent is not None:
+                parent.decompose()
 
     # Try common Next.js article body patterns
     body_candidates = [
@@ -263,10 +291,15 @@ def _extract_full_content(soup: BeautifulSoup) -> str:
     paragraphs: list[str] = []
     for p in body.find_all("p"):
         text = _clean_text(p.get_text(separator=" ", strip=True))
-        if len(text) >= 20:
+        if (
+            len(text) >= 20
+            and not any(phrase in text for phrase in _SECURITY_WIDGET_PHRASES)
+            and "إرم نيوز |" not in text
+        ):
             paragraphs.append(text)
 
-    return "\n\n".join(paragraphs)
+    full_text = "\n\n".join(paragraphs)
+    return _strip_security_widget_text(full_text)
 
 
 def _find_content_rich_div(soup: BeautifulSoup) -> Optional[Tag]:
